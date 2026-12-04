@@ -1,0 +1,5 @@
+# boto3 já vem no runtime Python da Lambda: só é instalado aqui para testes e desenvolvimento.
+boto3
+moto[dynamodb,s3,sns,sqs]
+pytest
+ruff

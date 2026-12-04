@@ -3,38 +3,45 @@
 Variáveis de ambiente:
     TABLE_NAME  Tabela DynamoDB (chave de partição: "key", tipo String).
 """
-import json
+
 import os
+from functools import cache
 
 import boto3
+from botocore.exceptions import ClientError
 
-tabela = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+from comum import log, processar_lote, sequencer_ordenavel
 
 
-def extrair_mensagem(body):
-    """Aceita tanto o envelope do SNS quanto 'raw message delivery'."""
-    dados = json.loads(body)
-    if isinstance(dados, dict) and "Message" in dados and "TopicArn" in dados:
-        return json.loads(dados["Message"])
-    return dados
+@cache
+def tabela():
+    return boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+
+
+def gravar(msg):
+    sequencer = sequencer_ordenavel(msg["sequencer"])
+    try:
+        tabela().put_item(
+            Item={
+                "key": msg["key"],
+                "bucket": msg["bucket"],
+                "size": int(msg["size"]),
+                "ultima_modificacao": msg["event_time"],
+                "sequencer": sequencer,
+            },
+            # As filas não garantem ordem: só grava se for o evento mais novo daquela chave.
+            ConditionExpression="attribute_not_exists(#k) OR #s < :s",
+            ExpressionAttributeNames={"#k": "key", "#s": "sequencer"},
+            ExpressionAttributeValues={":s": sequencer},
+        )
+    except ClientError as erro:
+        if erro.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        # Evento antigo ou repetido: o catálogo já tem algo igual ou mais novo. Não é erro.
+        log(
+            "info", "evento ignorado (antigo ou repetido)", key=msg["key"], event_id=msg["event_id"]
+        )
 
 
 def lambda_handler(event, context):
-    falhas = []
-    for record in event["Records"]:
-        try:
-            msg = extrair_mensagem(record["body"])
-            tabela.put_item(
-                Item={
-                    "key": msg["key"],
-                    "bucket": msg["bucket"],
-                    "size": int(msg["size"]),
-                    "ultima_modificacao": msg["event_time"],
-                }
-            )
-        except Exception as erro:  # noqa: BLE001
-            print(f"Erro na mensagem {record['messageId']}: {erro}")
-            falhas.append({"itemIdentifier": record["messageId"]})
-
-    # Requer "Report batch item failures" habilitado no event source mapping
-    return {"batchItemFailures": falhas}
+    return processar_lote(event, gravar)
