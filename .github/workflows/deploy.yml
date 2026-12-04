@@ -1,0 +1,30 @@
+name: Deploy
+
+# merge na main -> homologação (automático)
+# tag v*        -> produção (com aprovação no environment "prod")
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write # token OIDC para entrar na AWS sem chave guardada
+
+# Um deploy por vez por tipo (main/tag); nunca cancela um terraform apply no meio.
+concurrency:
+  group: deploy-${{ github.ref_type }}
+  cancel-in-progress: false
+
+jobs:
+  homolog:
+    if: github.ref_type == 'branch'
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: homolog
+
+  prod:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: prod

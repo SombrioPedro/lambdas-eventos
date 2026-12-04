@@ -1,0 +1,44 @@
+name: _deploy (reutilizável)
+
+# Mesmos passos para homolog e prod; só o ambiente muda.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    name: Deploy em ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      TF_DIR: infra/envs/${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false # saídas cruas, para ler com jq
+
+      # O código das Lambdas vai junto: o Terraform empacota os .py em zip (archive_file)
+      # e só atualiza a função cujo hash do zip mudou.
+      # Plano salvo em arquivo: aplica exatamente o que foi calculado.
+      - name: Terraform (infraestrutura + código das Lambdas)
+        run: |
+          terraform -chdir="$TF_DIR" init -input=false -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}"
+          terraform -chdir="$TF_DIR" plan -input=false -out=plano -var="alert_email=${{ vars.ALERT_EMAIL }}"
+          terraform -chdir="$TF_DIR" apply -input=false plano
+
+      # Ponta a ponta: arquivo no bucket -> publisher -> SNS -> 2 filas -> 2 consumers -> 2 tabelas.
+      - name: Smoke test do fluxo
+        run: |
+          out() { terraform -chdir="$TF_DIR" output -json fluxo | jq -r ".$1"; }
+          ./scripts/smoke.sh "$(out bucket_uploads)" "$(out tabela_catalogo)" "$(out tabela_auditoria)"
