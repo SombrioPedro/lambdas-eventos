@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python (ruff + pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Formatação
+        run: ruff format --check .
+      - name: Testes (AWS simulada com moto)
+        run: pytest -v
+
+  seguranca:
+    name: Segurança (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Vulnerabilidades em dependências, segredos esquecidos no código e configurações
+      # inseguras (Terraform, workflows); falha em achados HIGH/CRITICAL.
+      - name: Scan do repositório
+        run: >-
+          docker run --rm -v "$PWD:/repo" aquasec/trivy:0.77.0
+          fs --exit-code 1 --severity HIGH,CRITICAL
+          --scanners vuln,secret,misconfig /repo
+
+  workflows:
+    name: Lint dos workflows (actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
