@@ -31,6 +31,22 @@ jobs:
       - name: Testes (AWS simulada com moto)
         run: pytest -v
 
+  terraform:
+    name: Terraform (fmt + validate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.2
+      - run: terraform fmt -recursive -check infra
+      - name: Validação dos 3 stacks (sem credenciais da AWS)
+        run: |
+          for dir in infra/bootstrap infra/envs/homolog infra/envs/prod; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
   seguranca:
     name: Segurança (Trivy)
     runs-on: ubuntu-latest
